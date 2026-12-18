@@ -12,9 +12,12 @@ import math
 class ReportGenerator:
     """Generates formatted code review reports"""
     
-    def __init__(self, repo_name: str, branch_name: str = "main"):
+    def __init__(self, repo_name: str, branch_name: str = "main",
+                 warn_lines: int = 600, critical_lines: int = 2000):
         self.repo_name = repo_name
         self.branch_name = branch_name
+        self.warn_lines = warn_lines
+        self.critical_lines = critical_lines
         self.review_date = datetime.now().strftime("%Y-%m-%d")
     
     def generate_bar(self, value: int, max_value: int, width: int = 40) -> str:
@@ -40,9 +43,9 @@ class ReportGenerator:
     
     def get_complexity_indicator(self, lines: int) -> str:
         """Get complexity indicator based on file size"""
-        if lines > 2000:
+        if lines > self.critical_lines:
             return "🔴 CRITICAL"
-        elif lines > 600:
+        elif lines > self.warn_lines:
             return "🟡 HIGH"
         else:
             return "🟢 MODERATE"
@@ -68,7 +71,7 @@ class ReportGenerator:
         files_status = "🟢" if code_files < 200 else "🟡" if code_files < 500 else "🔴"
         todo_status = "🟢" if total_todos < 10 else "🟡" if total_todos < 50 else "🔴"
         fixme_status = "🟢" if total_fixmes == 0 else "🟡" if total_fixmes < 5 else "🔴"
-        largest_status = "🟢" if largest_lines < 600 else "🟡" if largest_lines < 2000 else "🔴"
+        largest_status = "🟢" if largest_lines <= self.warn_lines else "🟡" if largest_lines <= self.critical_lines else "🔴"
         
         return f"""## 📊 EXECUTIVE SUMMARY MATRIX
 
@@ -78,7 +81,7 @@ class ReportGenerator:
 | **Code Files** | {code_files} | {files_status} | Well-structured |
 | **Classes Defined** | {total_classes} | 🟢 | Object-oriented |
 | **Functions Defined** | {self.format_number(total_functions)} | 🟢 | Modular |
-| **Largest File** | {largest_lines} lines | {largest_status} | {'Good' if largest_lines < 600 else 'Needs attention' if largest_lines < 2000 else 'Needs refactoring'} |
+| **Largest File** | {largest_lines} lines | {largest_status} | {'Good' if largest_lines <= self.warn_lines else 'Needs attention' if largest_lines <= self.critical_lines else 'Needs refactoring'} |
 | **TODO Items** | {total_todos} | {todo_status} | {'Minimal' if total_todos < 10 else 'Moderate' if total_todos < 50 else 'High'} |
 | **FIXME Items** | {total_fixmes} | {fixme_status} | {'Clean' if total_fixmes == 0 else 'Some issues'} |
 """
@@ -173,7 +176,7 @@ class ReportGenerator:
             lines.append(f"| {i} | `{path}` | {self.format_number(file_lines)} | {classes} | {functions} | {complexity} |")
         
         lines.append("")
-        lines.append("**Legend**: 🔴 > 2000 lines | 🟡 > 600 lines | 🟢 < 600 lines")
+        lines.append(f"**Legend**: 🔴 > {self.critical_lines} lines | 🟡 > {self.warn_lines} lines | 🟢 ≤ {self.warn_lines} lines")
         return "\n".join(lines)
     
     def generate_dependency_analysis(self, metrics: Dict) -> str:
@@ -276,13 +279,13 @@ class ReportGenerator:
         recommendations = []
         
         # Check for large files
-        critical_files = [f for f in largest_files if f['lines'] > 2000]
-        large_files = [f for f in largest_files if 600 < f['lines'] <= 2000]
+        critical_files = [f for f in largest_files if f['lines'] > self.critical_lines]
+        large_files = [f for f in largest_files if self.warn_lines < f['lines'] <= self.critical_lines]
         
         if critical_files:
             recommendations.append({
                 'priority': '🔴 P0',
-                'action': f'Refactor {len(critical_files)} critical file(s) over 2000 lines',
+                'action': f'Refactor {len(critical_files)} critical file(s) over {self.critical_lines} lines',
                 'impact': 'HIGH',
                 'effort': 'HIGH'
             })
@@ -290,7 +293,7 @@ class ReportGenerator:
         if large_files:
             recommendations.append({
                 'priority': '🟡 P1',
-                'action': f'Review {len(large_files)} large file(s) over 600 lines',
+                'action': f'Review {len(large_files)} large file(s) over {self.warn_lines} lines',
                 'impact': 'MED',
                 'effort': 'MED'
             })
@@ -490,3 +493,38 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
+def compare_metrics(current: Dict, baseline: Dict) -> Dict:
+    """Return the change in headline numbers and per-file line counts since a baseline."""
+    keys = ['total_files', 'code_files', 'total_lines', 'total_classes',
+            'total_functions', 'total_todos', 'total_fixmes']
+    totals = {k: {'baseline': baseline.get(k, 0), 'current': current.get(k, 0),
+                  'delta': current.get(k, 0) - baseline.get(k, 0)} for k in keys}
+    cur_files = current.get('all_file_lines') or {f['path']: f['lines'] for f in current.get('largest_files', [])}
+    base_files = baseline.get('all_file_lines') or {f['path']: f['lines'] for f in baseline.get('largest_files', [])}
+    added = sorted(set(cur_files) - set(base_files))
+    removed = sorted(set(base_files) - set(cur_files))
+    changed = sorted(
+        ({'path': p, 'baseline': base_files[p], 'current': cur_files[p], 'delta': cur_files[p] - base_files[p]}
+         for p in set(cur_files) & set(base_files) if cur_files[p] != base_files[p]),
+        key=lambda d: (-abs(d['delta']), d['path'])
+    )
+    return {'totals': totals, 'added_files': added, 'removed_files': removed, 'changed_files': changed}
+
+
+def render_comparison(delta: Dict, limit: int = 15) -> str:
+    """Markdown section for a baseline comparison."""
+    out = ["## 📈 Changes Since Baseline", "",
+           "| Metric | Baseline | Current | Change |", "|--------|----------|---------|--------|"]
+    for key, row in delta['totals'].items():
+        label = key.replace('total_', '').replace('_', ' ').title()
+        out.append(f"| {label} | {row['baseline']:,} | {row['current']:,} | {row['delta']:+,} |")
+    out.append("")
+    out.append(f"Files added: {len(delta['added_files'])}. Files removed: {len(delta['removed_files'])}. "
+               f"Files changed in size: {len(delta['changed_files'])}.")
+    if delta['changed_files']:
+        out += ["", "| File | Baseline | Current | Change |", "|------|----------|---------|--------|"]
+        for row in delta['changed_files'][:limit]:
+            out.append(f"| `{row['path']}` | {row['baseline']:,} | {row['current']:,} | {row['delta']:+,} |")
+    return "\n".join(out)

@@ -85,6 +85,28 @@ python generate_review_report.py /path/to/repo \
 | `--branch` | `-b` | Branch name for report | `main` |
 | `--name` | `-n` | Repository name | Directory name |
 | `--exclude` | - | Additional dirs to exclude | None |
+| `--format` | - | `markdown` or `json` (JSON defaults to `CODE_REVIEW_REPORT.json`) | `markdown` |
+| `--git-diff REF` | - | Only analyze files added or changed since a git ref | Off |
+| `--compare FILE` | - | Add a "changes since baseline" section, using a report saved with `--format json` | Off |
+| `--warn-lines` | - | Files over this many lines are flagged as large | `600` |
+| `--critical-lines` | - | Files over this many lines are flagged as critical | `2000` |
+| `--fail-on-critical` | - | Exit with status 1 if any file is over `--critical-lines` (useful in CI) | Off |
+| `--max-file-kb` | - | Skip code files larger than this | No limit |
+| `--ignore-file` | - | Extra gitignore-style file of paths to skip (repeatable) | None |
+| `--no-gitignore` | - | Don't read `.gitignore` / `.reviewignore` | Read them |
+
+`.gitignore` and `.reviewignore` in the repository root are read by default. Plain names, `*` globs, `dir/` and
+`path/from/root` patterns are supported; negation (`!pattern`) is not. Files with a NUL byte in their first 8 KB are
+treated as binary and skipped. Go, Rust and Java files now get class, function and import counts, not just line counts.
+
+```bash
+# CI gate: only the files a PR touches, fail on any file over 1500 lines
+python generate_review_report.py . --git-diff origin/main --critical-lines 1500 --fail-on-critical
+
+# Track change over time
+python generate_review_report.py . --format json -o baseline.json
+python generate_review_report.py . --compare baseline.json
+```
 
 ## 📊 Report Example
 

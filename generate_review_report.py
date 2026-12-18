@@ -5,10 +5,39 @@ Main script to generate comprehensive code review reports
 """
 
 import argparse
+import json
+import subprocess
 import sys
 from pathlib import Path
-from code_analyzer import CodeAnalyzer
-from report_generator import ReportGenerator
+from code_analyzer import CodeAnalyzer, load_ignore_patterns
+from report_generator import ReportGenerator, compare_metrics, render_comparison
+
+
+def git_changed_files(repo_path: Path, base_ref: str) -> set:
+    """Repository-relative paths added, copied, modified or renamed since base_ref."""
+    def run(*cmd):
+        return subprocess.run(['git', '-C', str(repo_path), *cmd],
+                              capture_output=True, text=True)
+    try:
+        inside = run('rev-parse', '--is-inside-work-tree')
+    except FileNotFoundError:
+        raise SystemExit("Error: --git-diff needs git, which was not found on PATH")
+    if inside.returncode != 0 or inside.stdout.strip() != 'true':
+        raise SystemExit(f"Error: --git-diff needs a git repository, and {repo_path} is not one")
+    if run('rev-parse', '--verify', '--quiet', base_ref + '^{commit}').returncode != 0:
+        raise SystemExit(f"Error: --git-diff base ref not found: {base_ref}")
+    top = Path(run('rev-parse', '--show-toplevel').stdout.strip()).resolve()
+    diff = run('diff', '--name-only', '--diff-filter=ACMR', base_ref, '--', '.')
+    if diff.returncode != 0:
+        raise SystemExit(f"Error: git diff failed: {diff.stderr.strip()}")
+    changed = set()
+    for line in diff.stdout.splitlines():
+        full = (top / line).resolve()
+        try:
+            changed.add(full.relative_to(repo_path).as_posix())
+        except ValueError:
+            continue
+    return changed
 
 
 def main():
@@ -42,8 +71,52 @@ def main():
         default=[],
         help='Additional directories to exclude from analysis'
     )
-    
+    parser.add_argument(
+        '--format',
+        choices=['markdown', 'json'],
+        default='markdown',
+        help='Report format (default: markdown)'
+    )
+    parser.add_argument(
+        '--git-diff',
+        metavar='BASE_REF',
+        help='Only analyze files added or changed since this git ref (e.g. origin/main)'
+    )
+    parser.add_argument(
+        '--compare',
+        metavar='BASELINE_JSON',
+        help='Compare against a report saved earlier with --format json'
+    )
+    parser.add_argument(
+        '--warn-lines', type=int, default=600,
+        help='Files over this many lines are flagged as large (default: 600)'
+    )
+    parser.add_argument(
+        '--critical-lines', type=int, default=2000,
+        help='Files over this many lines are flagged as critical (default: 2000)'
+    )
+    parser.add_argument(
+        '--fail-on-critical', action='store_true',
+        help='Exit with status 1 when any file is over --critical-lines'
+    )
+    parser.add_argument(
+        '--max-file-kb', type=int, default=None,
+        help='Skip code files larger than this many kilobytes'
+    )
+    parser.add_argument(
+        '--ignore-file', action='append', default=[],
+        help='Extra gitignore-style file of paths to skip (repeatable)'
+    )
+    parser.add_argument(
+        '--no-gitignore', action='store_true',
+        help="Don't read the repository's .gitignore and .reviewignore"
+    )
+
     args = parser.parse_args()
+    if args.warn_lines < 0 or args.critical_lines < args.warn_lines:
+        parser.error('--critical-lines must be at least --warn-lines, and both must be non-negative')
+    if args.max_file_kb is not None and args.max_file_kb <= 0:
+        parser.error('--max-file-kb must be a positive number')
     
     # Validate repository path
     repo_path = Path(args.repository_path).resolve()
@@ -73,7 +146,36 @@ def main():
     }
     exclusions = default_exclusions.union(set(args.exclude))
     
-    analyzer = CodeAnalyzer(str(repo_path), exclude_dirs=exclusions)
+    ignore_patterns = []
+    if not args.no_gitignore:
+        for name in ('.gitignore', '.reviewignore'):
+            ignore_patterns += load_ignore_patterns(repo_path / name)
+    for extra in args.ignore_file:
+        if not Path(extra).is_file():
+            print(f"Error: ignore file not found: {extra}", file=sys.stderr)
+            sys.exit(1)
+        ignore_patterns += load_ignore_patterns(Path(extra))
+
+    include_files = None
+    if args.git_diff:
+        include_files = git_changed_files(repo_path, args.git_diff)
+        print(f"   Diff mode: {len(include_files)} file(s) changed since {args.git_diff}")
+        print()
+
+    baseline = None
+    if args.compare:
+        try:
+            with open(args.compare, 'r', encoding='utf-8') as f:
+                baseline = json.load(f)
+        except (OSError, ValueError) as e:
+            print(f"Error reading baseline {args.compare}: {e}", file=sys.stderr)
+            sys.exit(1)
+        baseline = baseline.get('metrics', baseline)
+
+    analyzer = CodeAnalyzer(str(repo_path), exclude_dirs=exclusions,
+                            include_files=include_files,
+                            ignore_patterns=ignore_patterns,
+                            max_file_kb=args.max_file_kb)
     
     # Analyze repository
     print("📊 Analyzing code structure...")
@@ -87,11 +189,35 @@ def main():
     
     # Generate report
     print("📝 Generating comprehensive report...")
-    generator = ReportGenerator(repo_name, args.branch)
-    report = generator.generate_full_report(metrics)
+    generator = ReportGenerator(repo_name, args.branch,
+                                warn_lines=args.warn_lines,
+                                critical_lines=args.critical_lines)
+    delta = compare_metrics(metrics, baseline) if baseline is not None else None
+    if args.format == 'json':
+        payload = {
+            'repository': repo_name,
+            'branch': args.branch,
+            'review_date': generator.review_date,
+            'git_diff_base': args.git_diff,
+            'thresholds': {'warn_lines': args.warn_lines, 'critical_lines': args.critical_lines},
+            'metrics': metrics,
+        }
+        if delta is not None:
+            payload['comparison'] = delta
+        report = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    else:
+        report = generator.generate_full_report(metrics)
+        if args.git_diff:
+            report = (f"> **Diff mode**: only files added or changed since `{args.git_diff}` "
+                      f"({len(include_files)} file(s)) are included.\n\n") + report
+        if delta is not None:
+            report = report.rstrip("\n") + "\n\n" + render_comparison(delta) + "\n"
     
     # Write report to file
-    output_path = Path(args.output)
+    output = args.output
+    if args.format == 'json' and output == 'CODE_REVIEW_REPORT.md':
+        output = 'CODE_REVIEW_REPORT.json'
+    output_path = Path(output)
     try:
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(report)
@@ -116,6 +242,12 @@ def main():
     print(f"TODO Items:       {metrics['total_todos']:>8,}")
     print(f"FIXME Items:      {metrics['total_fixmes']:>8,}")
     print("=" * 60)
+
+    critical = [f for f in metrics['largest_files'] if f['lines'] > args.critical_lines]
+    if args.fail_on_critical and critical:
+        print(f"❌ {len(critical)} file(s) over {args.critical_lines} lines "
+              f"(largest: {critical[0]['path']}, {critical[0]['lines']} lines)", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == '__main__':

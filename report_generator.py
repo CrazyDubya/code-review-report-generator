@@ -466,6 +466,59 @@ class ReportGenerator:
         return "\n".join(report_parts)
 
 
+
+SARIF_RULES = [
+    {"id": "CRR001", "name": "CriticalFileSize",
+     "shortDescription": {"text": "File is over the critical line threshold"},
+     "defaultConfiguration": {"level": "error"}},
+    {"id": "CRR002", "name": "LargeFileSize",
+     "shortDescription": {"text": "File is over the warning line threshold"},
+     "defaultConfiguration": {"level": "warning"}},
+    {"id": "CRR003", "name": "OpenMarkers",
+     "shortDescription": {"text": "File has TODO or FIXME markers"},
+     "defaultConfiguration": {"level": "note"}},
+]
+
+
+def build_sarif(file_metrics, warn_lines: int, critical_lines: int,
+                tool_version: str = "1.0") -> Dict:
+    """SARIF 2.1.0 log: one result per oversized file and per file with TODO/FIXME markers."""
+    results = []
+    for f in sorted(file_metrics, key=lambda m: m.path):
+        location = [{"physicalLocation": {"artifactLocation": {"uri": f.path},
+                                          "region": {"startLine": 1}}}]
+        if f.lines > critical_lines:
+            results.append({"ruleId": "CRR001", "level": "error", "locations": location,
+                            "message": {"text": f"{f.lines} lines, over the critical limit of {critical_lines}"}})
+        elif f.lines > warn_lines:
+            results.append({"ruleId": "CRR002", "level": "warning", "locations": location,
+                            "message": {"text": f"{f.lines} lines, over the warning limit of {warn_lines}"}})
+        if f.todos or f.fixmes:
+            results.append({"ruleId": "CRR003", "level": "note", "locations": location,
+                            "message": {"text": f"{f.todos} TODO and {f.fixmes} FIXME marker(s)"}})
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "code-review-report-generator",
+                "version": tool_version,
+                "informationUri": "https://github.com/CrazyDubya/code-review-report-generator",
+                "rules": SARIF_RULES,
+            }},
+            "results": results,
+        }],
+    }
+
+
+def quiet_summary(metrics: Dict, file_metrics, warn_lines: int, critical_lines: int) -> str:
+    """One line for CI logs."""
+    critical = sum(1 for f in file_metrics if f.lines > critical_lines)
+    warnings = sum(1 for f in file_metrics if warn_lines < f.lines <= critical_lines)
+    return (f"files={metrics['code_files']} lines={metrics['total_lines']} "
+            f"warnings={warnings} critical={critical} "
+            f"todos={metrics['total_todos']} fixmes={metrics['total_fixmes']}")
+
 def main():
     """Main entry point for testing"""
     # Example usage

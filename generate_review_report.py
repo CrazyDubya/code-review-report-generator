@@ -10,7 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 from code_analyzer import CodeAnalyzer, load_ignore_patterns
-from report_generator import ReportGenerator, compare_metrics, render_comparison
+from report_generator import (ReportGenerator, build_sarif, compare_metrics,
+                              quiet_summary, render_comparison)
 
 
 def git_changed_files(repo_path: Path, base_ref: str) -> set:
@@ -73,9 +74,9 @@ def main():
     )
     parser.add_argument(
         '--format',
-        choices=['markdown', 'json'],
+        choices=['markdown', 'json', 'sarif'],
         default='markdown',
-        help='Report format (default: markdown)'
+        help='Report format (default: markdown); sarif suits GitHub code scanning'
     )
     parser.add_argument(
         '--git-diff',
@@ -108,11 +109,16 @@ def main():
         help='Extra gitignore-style file of paths to skip (repeatable)'
     )
     parser.add_argument(
+        '-q', '--quiet', action='store_true',
+        help='Print only a one-line summary (the report file is still written)'
+    )
+    parser.add_argument(
         '--no-gitignore', action='store_true',
         help="Don't read the repository's .gitignore and .reviewignore"
     )
 
     args = parser.parse_args()
+    say = (lambda *a, **k: None) if args.quiet else print
     if args.warn_lines < 0 or args.critical_lines < args.warn_lines:
         parser.error('--critical-lines must be at least --warn-lines, and both must be non-negative')
     if args.max_file_kb is not None and args.max_file_kb <= 0:
@@ -131,10 +137,10 @@ def main():
     # Determine repository name
     repo_name = args.name or repo_path.name
     
-    print(f"🔍 Analyzing repository: {repo_name}")
-    print(f"   Path: {repo_path}")
-    print(f"   Branch: {args.branch}")
-    print()
+    say(f"🔍 Analyzing repository: {repo_name}")
+    say(f"   Path: {repo_path}")
+    say(f"   Branch: {args.branch}")
+    say()
     
     # Initialize analyzer with custom exclusions
     default_exclusions = {
@@ -159,8 +165,8 @@ def main():
     include_files = None
     if args.git_diff:
         include_files = git_changed_files(repo_path, args.git_diff)
-        print(f"   Diff mode: {len(include_files)} file(s) changed since {args.git_diff}")
-        print()
+        say(f"   Diff mode: {len(include_files)} file(s) changed since {args.git_diff}")
+        say()
 
     baseline = None
     if args.compare:
@@ -175,25 +181,29 @@ def main():
     analyzer = CodeAnalyzer(str(repo_path), exclude_dirs=exclusions,
                             include_files=include_files,
                             ignore_patterns=ignore_patterns,
-                            max_file_kb=args.max_file_kb)
+                            max_file_kb=args.max_file_kb,
+                            verbose=not args.quiet)
     
     # Analyze repository
-    print("📊 Analyzing code structure...")
+    say("📊 Analyzing code structure...")
     metrics = analyzer.analyze_repository()
     
-    print(f"   ✓ Analyzed {metrics['code_files']} code files")
-    print(f"   ✓ Found {metrics['total_classes']} classes")
-    print(f"   ✓ Found {metrics['total_functions']} functions")
-    print(f"   ✓ Total lines: {metrics['total_lines']:,}")
-    print()
+    say(f"   ✓ Analyzed {metrics['code_files']} code files")
+    say(f"   ✓ Found {metrics['total_classes']} classes")
+    say(f"   ✓ Found {metrics['total_functions']} functions")
+    say(f"   ✓ Total lines: {metrics['total_lines']:,}")
+    say()
     
     # Generate report
-    print("📝 Generating comprehensive report...")
+    say("📝 Generating comprehensive report...")
     generator = ReportGenerator(repo_name, args.branch,
                                 warn_lines=args.warn_lines,
                                 critical_lines=args.critical_lines)
     delta = compare_metrics(metrics, baseline) if baseline is not None else None
-    if args.format == 'json':
+    if args.format == 'sarif':
+        report = json.dumps(build_sarif(analyzer.file_metrics, args.warn_lines,
+                                        args.critical_lines), indent=2) + "\n"
+    elif args.format == 'json':
         payload = {
             'repository': repo_name,
             'branch': args.branch,
@@ -215,37 +225,40 @@ def main():
     
     # Write report to file
     output = args.output
-    if args.format == 'json' and output == 'CODE_REVIEW_REPORT.md':
-        output = 'CODE_REVIEW_REPORT.json'
+    if args.format != 'markdown' and output == 'CODE_REVIEW_REPORT.md':
+        output = 'CODE_REVIEW_REPORT.' + ('json' if args.format == 'json' else 'sarif')
     output_path = Path(output)
     try:
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(report)
-        print(f"   ✓ Report written to: {output_path.resolve()}")
+        say(f"   ✓ Report written to: {output_path.resolve()}")
     except Exception as e:
         print(f"Error writing report: {e}", file=sys.stderr)
         sys.exit(1)
     
-    print()
-    print("✅ Code review report generated successfully!")
-    print()
+    say()
+    say("✅ Code review report generated successfully!")
+    say()
     
     # Print summary
-    print("=" * 60)
-    print("SUMMARY")
-    print("=" * 60)
-    print(f"Total Files:      {metrics['total_files']:>8,}")
-    print(f"Code Files:       {metrics['code_files']:>8,}")
-    print(f"Total Lines:      {metrics['total_lines']:>8,}")
-    print(f"Classes:          {metrics['total_classes']:>8,}")
-    print(f"Functions:        {metrics['total_functions']:>8,}")
-    print(f"TODO Items:       {metrics['total_todos']:>8,}")
-    print(f"FIXME Items:      {metrics['total_fixmes']:>8,}")
-    print("=" * 60)
+    say("=" * 60)
+    say("SUMMARY")
+    say("=" * 60)
+    say(f"Total Files:      {metrics['total_files']:>8,}")
+    say(f"Code Files:       {metrics['code_files']:>8,}")
+    say(f"Total Lines:      {metrics['total_lines']:>8,}")
+    say(f"Classes:          {metrics['total_classes']:>8,}")
+    say(f"Functions:        {metrics['total_functions']:>8,}")
+    say(f"TODO Items:       {metrics['total_todos']:>8,}")
+    say(f"FIXME Items:      {metrics['total_fixmes']:>8,}")
+    say("=" * 60)
+
+    if args.quiet:
+        print(quiet_summary(metrics, analyzer.file_metrics, args.warn_lines, args.critical_lines))
 
     critical = [f for f in metrics['largest_files'] if f['lines'] > args.critical_lines]
     if args.fail_on_critical and critical:
-        print(f"❌ {len(critical)} file(s) over {args.critical_lines} lines "
+        say(f"❌ {len(critical)} file(s) over {args.critical_lines} lines "
               f"(largest: {critical[0]['path']}, {critical[0]['lines']} lines)", file=sys.stderr)
         sys.exit(1)
 

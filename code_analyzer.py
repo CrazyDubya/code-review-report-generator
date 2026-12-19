@@ -6,6 +6,7 @@ Analyzes repository structure and generates comprehensive metrics
 
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Set
 from collections import defaultdict, Counter
@@ -116,8 +117,10 @@ class CodeAnalyzer:
     def __init__(self, root_path: str, exclude_dirs: Set[str] = None,
                  include_files: Optional[Set[str]] = None,
                  ignore_patterns: Optional[List[str]] = None,
-                 max_file_kb: Optional[int] = None):
+                 max_file_kb: Optional[int] = None,
+                 verbose: bool = True):
         self.root_path = Path(root_path)
+        self.verbose = verbose
         # When set, only these repository-relative paths are analyzed (e.g. --git-diff).
         self.include_files = set(include_files) if include_files is not None else None
         self.ignore_patterns = list(ignore_patterns or [])
@@ -172,7 +175,7 @@ class CodeAnalyzer:
                 content = f.read()
                 lines = content.split('\n')
         except Exception as e:
-            print(f"Error reading {file_path}: {e}")
+            print(f"Error reading {file_path}: {e}", file=sys.stderr)
             return FileMetrics(path=str(file_path), lines=0, classes=0, functions=0)
         
         
@@ -212,7 +215,7 @@ class CodeAnalyzer:
                 content = f.read()
                 lines = content.split('\n')
         except Exception as e:
-            print(f"Error reading {file_path}: {e}")
+            print(f"Error reading {file_path}: {e}", file=sys.stderr)
             return FileMetrics(path=str(file_path), lines=0, classes=0, functions=0)
         
         classes = sum(1 for line in lines if JS_CLASS.match(line))
@@ -245,7 +248,7 @@ class CodeAnalyzer:
             with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
                 lines = f.read().split('\n')
         except Exception as e:
-            print(f"Error reading {file_path}: {e}")
+            print(f"Error reading {file_path}: {e}", file=sys.stderr)
             return FileMetrics(path=str(file_path), lines=0, classes=0, functions=0)
 
         classes = sum(1 for line in lines if patterns['class'].match(line))
@@ -313,7 +316,8 @@ class CodeAnalyzer:
     
     def analyze_repository(self) -> Dict[str, any]:
         """Analyze entire repository and return comprehensive metrics"""
-        print(f"Analyzing repository at: {self.root_path}")
+        if self.verbose:
+            print(f"Analyzing repository at: {self.root_path}")
         
         # File type counters
         file_types = Counter()

@@ -85,7 +85,8 @@ python generate_review_report.py /path/to/repo \
 | `--branch` | `-b` | Branch name for report | `main` |
 | `--name` | `-n` | Repository name | Directory name |
 | `--exclude` | - | Additional dirs to exclude | None |
-| `--format` | - | `markdown` or `json` (JSON defaults to `CODE_REVIEW_REPORT.json`) | `markdown` |
+| `--format` | - | `markdown`, `json` or `sarif` (defaults to `CODE_REVIEW_REPORT.json` / `.sarif`) | `markdown` |
+| `--quiet` | `-q` | Print only a one-line summary; the report file is still written | Off |
 | `--git-diff REF` | - | Only analyze files added or changed since a git ref | Off |
 | `--compare FILE` | - | Add a "changes since baseline" section, using a report saved with `--format json` | Off |
 | `--warn-lines` | - | Files over this many lines are flagged as large | `600` |
@@ -106,6 +107,9 @@ python generate_review_report.py . --git-diff origin/main --critical-lines 1500 
 # Track change over time
 python generate_review_report.py . --format json -o baseline.json
 python generate_review_report.py . --compare baseline.json
+
+# GitHub code scanning: oversized files and TODO/FIXME markers as SARIF findings
+python generate_review_report.py . --format sarif -o review.sarif -q
 ```
 
 ## 📊 Report Example

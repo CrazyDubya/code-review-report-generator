@@ -85,7 +85,7 @@ python generate_review_report.py /path/to/repo \
 | `--branch` | `-b` | Branch name for report | `main` |
 | `--name` | `-n` | Repository name | Directory name |
 | `--exclude` | - | Additional dirs to exclude | None |
-| `--format` | - | `markdown`, `json` or `sarif` (defaults to `CODE_REVIEW_REPORT.json` / `.sarif`) | `markdown` |
+| `--format` | - | `markdown`, `json`, `sarif` or `csv` (defaults to `CODE_REVIEW_REPORT.json` / `.sarif` / `.csv`) | `markdown` |
 | `--quiet` | `-q` | Print only a one-line summary; the report file is still written | Off |
 | `--git-diff REF` | - | Only analyze files added or changed since a git ref | Off |
 | `--compare FILE` | - | Add a "changes since baseline" section, using a report saved with `--format json` | Off |
@@ -93,6 +93,10 @@ python generate_review_report.py /path/to/repo \
 | `--critical-lines` | - | Files over this many lines are flagged as critical | `2000` |
 | `--fail-on-critical` | - | Exit with status 1 if any file is over `--critical-lines` (useful in CI) | Off |
 | `--max-file-kb` | - | Skip code files larger than this | No limit |
+| `--only-lang LANGS` | - | Only analyze these languages, e.g. `python,typescript` | All |
+| `--exclude-lang LANGS` | - | Skip these languages, e.g. `ruby` | None |
+| `--include-generated` | - | Also score minified bundles and files marked generated / DO NOT EDIT | Skipped |
+| `--top N` | - | Rows in the largest-files and module tables (counts still cover every file) | 20 / 15 |
 | `--ignore-file` | - | Extra gitignore-style file of paths to skip (repeatable) | None |
 | `--no-gitignore` | - | Don't read `.gitignore` / `.reviewignore` | Read them |
 

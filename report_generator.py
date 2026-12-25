@@ -7,6 +7,9 @@ Generates comprehensive code review reports with metrics and visualizations
 from datetime import datetime
 from typing import Dict, List
 import math
+import csv
+import io
+from pathlib import Path
 
 
 class ReportGenerator:
@@ -161,12 +164,12 @@ class ReportGenerator:
             return ""
         
         lines = []
-        lines.append("### Top 20 Largest Files (Potential Refactoring Candidates)")
+        lines.append(f"### Top {len(largest_files)} Largest Files (Potential Refactoring Candidates)")
         lines.append("")
         lines.append("| Rank | File | Lines | Classes | Functions | Complexity |")
         lines.append("|------|------|-------|---------|-----------|------------|")
         
-        for i, file in enumerate(largest_files[:20], 1):
+        for i, file in enumerate(largest_files, 1):
             path = file['path']
             file_lines = file['lines']
             classes = file['classes']
@@ -279,8 +282,10 @@ class ReportGenerator:
         recommendations = []
         
         # Check for large files
-        critical_files = [f for f in largest_files if f['lines'] > self.critical_lines]
-        large_files = [f for f in largest_files if self.warn_lines < f['lines'] <= self.critical_lines]
+        # Count across every analyzed file, not just the rows shown in the table.
+        sizes = list(metrics.get('all_file_lines', {}).values()) or [f['lines'] for f in largest_files]
+        critical_files = [n for n in sizes if n > self.critical_lines]
+        large_files = [n for n in sizes if self.warn_lines < n <= self.critical_lines]
         
         if critical_files:
             recommendations.append({
@@ -509,6 +514,27 @@ def build_sarif(file_metrics, warn_lines: int, critical_lines: int,
             "results": results,
         }],
     }
+
+
+CSV_COLUMNS = ['path', 'language', 'lines', 'classes', 'functions', 'imports',
+               'todos', 'fixmes', 'complexity']
+_LANGUAGE_BY_EXT = {'.py': 'Python', '.js': 'JavaScript', '.jsx': 'JavaScript',
+                    '.ts': 'TypeScript', '.tsx': 'TypeScript', '.java': 'Java',
+                    '.go': 'Go', '.rs': 'Rust', '.rb': 'Ruby'}
+
+
+def build_csv(file_metrics, warn_lines: int, critical_lines: int) -> str:
+    """One row per analyzed file, for spreadsheets."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(CSV_COLUMNS)
+    for f in sorted(file_metrics, key=lambda m: m.path):
+        ext = Path(f.path).suffix.lower()
+        level = ('CRITICAL' if f.lines > critical_lines
+                 else 'WARN' if f.lines > warn_lines else 'OK')
+        writer.writerow([f.path, _LANGUAGE_BY_EXT.get(ext, ext.lstrip('.')), f.lines,
+                         f.classes, f.functions, len(f.imports), f.todos, f.fixmes, level])
+    return buf.getvalue()
 
 
 def quiet_summary(metrics: Dict, file_metrics, warn_lines: int, critical_lines: int) -> str:

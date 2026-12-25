@@ -9,8 +9,8 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from code_analyzer import CodeAnalyzer, load_ignore_patterns
-from report_generator import (ReportGenerator, build_sarif, compare_metrics,
+from code_analyzer import CODE_EXTENSIONS, CodeAnalyzer, extensions_for, load_ignore_patterns
+from report_generator import (ReportGenerator, build_csv, build_sarif, compare_metrics,
                               quiet_summary, render_comparison)
 
 
@@ -74,9 +74,10 @@ def main():
     )
     parser.add_argument(
         '--format',
-        choices=['markdown', 'json', 'sarif'],
+        choices=['markdown', 'json', 'sarif', 'csv'],
         default='markdown',
-        help='Report format (default: markdown); sarif suits GitHub code scanning'
+        help=('Report format (default: markdown); sarif suits GitHub code scanning, '
+              'csv gives one row per file for spreadsheets')
     )
     parser.add_argument(
         '--git-diff',
@@ -113,6 +114,22 @@ def main():
         help='Print only a one-line summary (the report file is still written)'
     )
     parser.add_argument(
+        '--only-lang', metavar='LANGS',
+        help='Only analyze these languages, comma-separated (e.g. python,typescript)'
+    )
+    parser.add_argument(
+        '--exclude-lang', metavar='LANGS',
+        help='Skip these languages, comma-separated (e.g. ruby)'
+    )
+    parser.add_argument(
+        '--include-generated', action='store_true',
+        help='Also score minified and generated files (skipped by default)'
+    )
+    parser.add_argument(
+        '--top', type=int, default=None, metavar='N',
+        help='Rows in the largest-files and module tables (default: 20 and 15)'
+    )
+    parser.add_argument(
         '--no-gitignore', action='store_true',
         help="Don't read the repository's .gitignore and .reviewignore"
     )
@@ -123,6 +140,17 @@ def main():
         parser.error('--critical-lines must be at least --warn-lines, and both must be non-negative')
     if args.max_file_kb is not None and args.max_file_kb <= 0:
         parser.error('--max-file-kb must be a positive number')
+    if args.top is not None and args.top <= 0:
+        parser.error('--top must be a positive number')
+    extensions = None
+    try:
+        if args.only_lang:
+            extensions = extensions_for(args.only_lang)
+        if args.exclude_lang:
+            extensions = (extensions if extensions is not None else set(CODE_EXTENSIONS))
+            extensions -= extensions_for(args.exclude_lang)
+    except ValueError as e:
+        parser.error(str(e))
     
     # Validate repository path
     repo_path = Path(args.repository_path).resolve()
@@ -182,7 +210,10 @@ def main():
                             include_files=include_files,
                             ignore_patterns=ignore_patterns,
                             max_file_kb=args.max_file_kb,
-                            verbose=not args.quiet)
+                            verbose=not args.quiet,
+                            extensions=extensions,
+                            include_generated=args.include_generated,
+                            top=args.top)
     
     # Analyze repository
     say("📊 Analyzing code structure...")
@@ -203,6 +234,8 @@ def main():
     if args.format == 'sarif':
         report = json.dumps(build_sarif(analyzer.file_metrics, args.warn_lines,
                                         args.critical_lines), indent=2) + "\n"
+    elif args.format == 'csv':
+        report = build_csv(analyzer.file_metrics, args.warn_lines, args.critical_lines)
     elif args.format == 'json':
         payload = {
             'repository': repo_name,
@@ -226,10 +259,12 @@ def main():
     # Write report to file
     output = args.output
     if args.format != 'markdown' and output == 'CODE_REVIEW_REPORT.md':
-        output = 'CODE_REVIEW_REPORT.' + ('json' if args.format == 'json' else 'sarif')
+        output = 'CODE_REVIEW_REPORT.' + args.format
     output_path = Path(output)
     try:
-        with open(output_path, 'w', encoding='utf-8') as f:
+        # csv rows already end in \r\n (RFC 4180), so don't translate newlines.
+        with open(output_path, 'w', encoding='utf-8',
+                  newline='' if args.format == 'csv' else None) as f:
             f.write(report)
         say(f"   ✓ Report written to: {output_path.resolve()}")
     except Exception as e:
